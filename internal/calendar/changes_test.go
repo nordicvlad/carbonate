@@ -227,3 +227,27 @@ func TestIsOver(t *testing.T) {
 		}
 	}
 }
+
+func TestWasOver(t *testing.T) {
+	event, ck := parse(t, ourMeeting), calendarKeys(t)
+	stored := kept(t, ourMeeting, ck)
+	earlier := kept(t, strings.ReplaceAll(ourMeeting, ":20260916T", ":20260914T"), ck)
+	later := kept(t, strings.ReplaceAll(ourMeeting, ":20260916T", ":20260920T"), ck)
+
+	for name, test := range map[string]struct {
+		existing *rawEvent
+		now      time.Time
+		want     bool
+	}{
+		"new, to come":               {nil, before, false},
+		"new, over":                  {nil, after, true},
+		"saved again, to come":       {stored, before, false},
+		"saved again, over":          {stored, after, true},
+		"moved to a day still ahead": {earlier, before, false},
+		"moved to a day gone by":     {later, after, false},
+	} {
+		if got := wasOver(event, test.existing, test.now); got != test.want {
+			t.Errorf("%s: %v, want %v", name, got, test.want)
+		}
+	}
+}
