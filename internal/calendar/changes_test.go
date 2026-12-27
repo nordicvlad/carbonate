@@ -141,7 +141,7 @@ func TestGuestKeepsTheTokenProtonGave(t *testing.T) {
 		t.Errorf("the guest's token became %q", token)
 	}
 
-	if got := newGuests(event, existing, ck.Email); len(got) != 0 {
+	if got := newGuests(event, existing, ck.Email, before); len(got) != 0 {
 		t.Errorf("%v would be invited again", got)
 	}
 }
@@ -225,5 +225,16 @@ func TestIsOver(t *testing.T) {
 		if got := isOver(parse(t, strings.Replace(ourMeeting, "SUMMARY:", rule+"SUMMARY:", 1)), after); got != want {
 			t.Errorf("%q: %v, want %v", rule, got, want)
 		}
+	}
+}
+
+// Importing a calendar brings meetings that were held long ago.
+func TestNobodyIsInvitedToAMeetingThatIsOver(t *testing.T) {
+	if got := newGuests(parse(t, ourMeeting), nil, "me@example.com", before); len(got) != 1 {
+		t.Errorf("a meeting to come invites %v, want its one guest", got)
+	}
+
+	if got := newGuests(parse(t, ourMeeting), nil, "me@example.com", after); len(got) != 0 {
+		t.Errorf("a meeting that is over invites %v", got)
 	}
 }

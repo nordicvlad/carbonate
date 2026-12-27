@@ -98,13 +98,13 @@ func TestUnchangedGuestListMailsNobody(t *testing.T) {
 		Attendees: []api.CalendarAttendee{{Token: attendeeToken("invite@carbonate.local", "mailto:guest@proton.me")}},
 	}}
 
-	if got := newGuests(event, existing, "me@example.com"); len(got) != 0 {
+	if got := newGuests(event, existing, "me@example.com", before); len(got) != 0 {
 		t.Errorf("would mail %v on a re-PUT of an unchanged guest list, want nobody", got)
 	}
 }
 
 func TestNewlyInvitedGuestIsMailed(t *testing.T) {
-	got := newGuests(parse(t, invitation), nil, "me@example.com")
+	got := newGuests(parse(t, invitation), nil, "me@example.com", before)
 
 	if len(got) != 1 || got[0] != guestAddress {
 		t.Errorf("would mail %v, want [%s]", got, guestAddress)
@@ -128,7 +128,7 @@ END:VEVENT
 END:VCALENDAR
 `
 
-	got := newGuests(parse(t, selfInvited), nil, "me@example.com")
+	got := newGuests(parse(t, selfInvited), nil, "me@example.com", before)
 
 	if len(got) != 1 || got[0] != guestAddress {
 		t.Errorf("would mail %v, want only [%s]", got, guestAddress)

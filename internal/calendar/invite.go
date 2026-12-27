@@ -328,9 +328,12 @@ func invitationText(event *ical.Event, method string) string {
 //
 // We are never one of them. Clients routinely list the organiser among the
 // attendees, and mailing yourself an invitation to your own meeting is noise.
-func newGuests(event *ical.Event, existing *rawEvent, self string) []string {
+//
+// Nor is anyone invited to a meeting that is over. Importing a calendar brings
+// years of them, and they were all invited at the time.
+func newGuests(event *ical.Event, existing *rawEvent, self string, now time.Time) []string {
 	fields := event.Props["ATTENDEE"]
-	if len(fields) == 0 {
+	if len(fields) == 0 || isOver(event, now) {
 		return nil
 	}
 
