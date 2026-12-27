@@ -227,7 +227,12 @@ func putOne(ctx context.Context, conn *proton.Conn, calendarID string, event *ic
 
 	// Only after the write lands. Mailing people about an event Proton then
 	// refused would be worse than not mailing them at all.
-	announce(ctx, conn, keys, event, zones, newGuests(event, existing, keys.Email), updated, data.RemovedAttendeeAddresses)
+	invited, dropped := newGuests(event, existing, keys.Email), data.RemovedAttendeeAddresses
+	if wasOver(event, existing, time.Now()) {
+		invited, dropped = nil, nil
+	}
+
+	announce(ctx, conn, keys, event, zones, invited, updated, dropped)
 
 	return id, existing == nil, nil
 }

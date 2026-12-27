@@ -211,6 +211,15 @@ func withoutZones(event *ical.Event) {
 	}
 }
 
+// wasOver reports whether an event is over, and not only because this write
+// moved it. There is nothing left to invite anyone to, or to call off.
+//
+// Importing a calendar writes every meeting of the past as a new one. Without
+// this it would mail all of their guests.
+func wasOver(event *ical.Event, existing *rawEvent, now time.Time) bool {
+	return isOver(event, now) && (existing == nil || sameTimes(event, signedEvent(existing)))
+}
+
 func utc(when time.Time) string {
 	return when.UTC().Format("20060102T150405Z")
 }
