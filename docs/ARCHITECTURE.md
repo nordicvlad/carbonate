@@ -207,8 +207,11 @@ the address book for that of every contact in it, and finds nothing to remove.
 It has to be told, and a token that is lost with a restart would lose the
 deletions with it.
 
-It also has to be told that it can ask. It lists the home set with `Depth: 1`,
-so `supported-report-set` is answered for the address book in there as well.
+It also has to be told that it can ask, and from where. It lists the home set
+with `Depth: 1`, so `supported-report-set` is answered for the address book in
+there as well. And it never asks without a token, which others do to begin: it
+takes its first one from the `sync-token` property of the address book, and
+lists the contacts that one time.
 
 ### The ctag
 

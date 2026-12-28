@@ -87,6 +87,7 @@ const supportedReportSet = `<supported-report-set xmlns="DAV:">` +
 func (b *Backend) Handler() http.Handler {
 	h := davcompat.Wrap(&carddav.Handler{Backend: b, Prefix: prefix}, davcompat.Options{
 		ServeSync:        b.serveSync,
+		SyncToken:        b.syncToken,
 		Reports:          func(p string) bool { return path.Clean(p) == path.Clean(bookPath) },
 		SupportedReports: supportedReportSet,
 		CTag:             b.ctag,

@@ -63,24 +63,12 @@ func (b *Backend) serveSync(w http.ResponseWriter, r *http.Request) bool {
 const xmlHeader = `<?xml version="1.0" encoding="UTF-8"?>`
 
 func (b *Backend) sync(ctx context.Context, token string, withData bool) (answer string, status int, err error) {
-	// Held while the contacts are fetched, too. A list that was fetched before
-	// another one, but compared after it, would undo what that one found.
 	b.journal.mu.Lock()
 	defer b.journal.mu.Unlock()
 
-	all, err := b.list(ctx)
+	all, err := b.catchUp(ctx)
 	if err != nil {
 		return "", 0, err
-	}
-
-	byPath, etags := make(map[string]contacts.Contact, len(all)), make(map[string]string, len(all))
-	for _, c := range all {
-		p := objectPath(c.UID)
-		byPath[p], etags[p] = c, etag(c)
-	}
-
-	if err := b.journal.update(etags, b.renamed()); err != nil {
-		b.report(err)
 	}
 
 	changed, gone, ok := b.journal.since(token)
@@ -94,11 +82,11 @@ func (b *Backend) sync(ctx context.Context, token string, withData bool) (answer
 	out.WriteString(xmlHeader + `<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:carddav">`)
 
 	for _, p := range changed {
-		fmt.Fprintf(&out, `<response><href>%s</href><propstat><prop><getetag>%s</getetag>`, html.EscapeString(p), html.EscapeString(`"`+etags[p]+`"`))
+		fmt.Fprintf(&out, `<response><href>%s</href><propstat><prop><getetag>%s</getetag>`, html.EscapeString(p), html.EscapeString(`"`+etag(all[p])+`"`))
 
 		if withData {
 			var card strings.Builder
-			if err := vcard.NewEncoder(&card).Encode(object(byPath[p]).Card); err != nil {
+			if err := vcard.NewEncoder(&card).Encode(object(all[p]).Card); err != nil {
 				return "", 0, fmt.Errorf("rendering a contact: %w", err)
 			}
 
@@ -115,6 +103,49 @@ func (b *Backend) sync(ctx context.Context, token string, withData bool) (answer
 	fmt.Fprintf(&out, `<sync-token>%s</sync-token></multistatus>`, html.EscapeString(b.journal.token()))
 
 	return out.String(), http.StatusMultiStatus, nil
+}
+
+// syncToken returns the token of the address book as it is now.
+//
+// Contacts on macOS does not begin with an empty report, as others do. It lists
+// the address book, and asks for a report the next time only if it was given a
+// token to begin from.
+func (b *Backend) syncToken(ctx context.Context, p string) (string, error) {
+	if path.Clean(p) != path.Clean(bookPath) {
+		return "", nil
+	}
+
+	b.journal.mu.Lock()
+	defer b.journal.mu.Unlock()
+
+	if _, err := b.catchUp(ctx); err != nil {
+		return "", err
+	}
+
+	return b.journal.token(), nil
+}
+
+// catchUp brings the journal up to date and returns the contacts by path. The
+// caller holds b.journal.mu from before the contacts are fetched: a list that
+// was fetched before another one, but compared after it, would undo what that
+// one found.
+func (b *Backend) catchUp(ctx context.Context) (map[string]contacts.Contact, error) {
+	all, err := b.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	byPath, etags := make(map[string]contacts.Contact, len(all)), make(map[string]string, len(all))
+	for _, c := range all {
+		p := objectPath(c.UID)
+		byPath[p], etags[p] = c, etag(c)
+	}
+
+	if err := b.journal.update(etags, b.renamed()); err != nil {
+		b.report(err)
+	}
+
+	return byPath, nil
 }
 
 // renamed returns the paths clients saved contacts at that are served at

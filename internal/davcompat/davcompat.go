@@ -83,6 +83,11 @@ type Options struct {
 	// ServeSync answers a sync-collection report, if the protocol has one.
 	ServeSync SyncFunc
 
+	// SyncToken supplies the token a collection's sync-collection report would
+	// give now, if it has one. A client that reads the collection in another
+	// way starts from it.
+	SyncToken CTagFunc
+
 	// Class is added to the DAV header, which says what is supported.
 	Class string
 
@@ -111,7 +116,7 @@ func Wrap(next http.Handler, opts Options) http.Handler {
 			}
 		}
 
-		wantCTag, wantReports, wantColor := false, false, false
+		wantCTag, wantReports, wantColor, wantToken := false, false, false, false
 		further := ""
 
 		if r.Method == "PROPFIND" && r.Body != nil {
@@ -122,6 +127,10 @@ func Wrap(next http.Handler, opts Options) http.Handler {
 				stripped, wantCTag = stripProp(body, "getctag")
 				stripped, wantReports = stripProp(stripped, "supported-report-set")
 				stripped, wantColor = stripProp(stripped, "calendar-color")
+
+				if opts.SyncToken != nil {
+					stripped, wantToken = stripProp(stripped, "sync-token")
+				}
 
 				if opts.Properties != nil {
 					for _, property := range opts.Properties(r.Context(), r.URL.Path) {
@@ -143,6 +152,13 @@ func Wrap(next http.Handler, opts Options) http.Handler {
 
 		if r.Method == http.MethodPut {
 			r = r.WithContext(context.WithValue(r.Context(), replacedKey{}, &rec.replaced))
+		}
+
+		// Taken before the collection is read. What changes in between is then
+		// reported to the client once more, instead of never.
+		var token string
+		if wantToken {
+			token, _ = opts.SyncToken(r.Context(), r.URL.Path)
 		}
 
 		next.ServeHTTP(rec, r)
@@ -169,6 +185,17 @@ func Wrap(next http.Handler, opts Options) http.Handler {
 				}
 
 				return fmt.Sprintf(`<getctag xmlns="http://calendarserver.org/ns/">%s</getctag>`, html.EscapeString(value)), true
+			}))
+		}
+
+		if wantToken {
+			rec.body = *bytes.NewBuffer(injectCTags(rec.body.Bytes(), func(href string) (string, bool) {
+				value := token
+				if path.Clean(href) != path.Clean(r.URL.Path) {
+					value, _ = opts.SyncToken(r.Context(), href)
+				}
+
+				return fmt.Sprintf(`<sync-token xmlns="DAV:">%s</sync-token>`, html.EscapeString(value)), value != ""
 			}))
 		}
 

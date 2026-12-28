@@ -188,18 +188,38 @@ func TestSyncGivesTheContactsWhenAsked(t *testing.T) {
 	}
 }
 
-// Contacts on macOS lists the home set, and asks for a sync only if the address
-// book in there says it can.
+// Contacts on macOS asks for a report only if the address book says that it can,
+// where the home set is listed, and has a token to begin from.
 func TestTheAddressBookSaysItCanSync(t *testing.T) {
-	r := httptest.NewRequest("PROPFIND", homeSetPath, strings.NewReader(`<propfind xmlns="DAV:"><prop><resourcetype/><supported-report-set/></prop></propfind>`))
-	r.Header.Set("Depth", "1")
-	r.Header.Set("Content-Type", "application/xml")
+	fake := &fakeContacts{people: []contacts.Contact{person("a", 1), person("b", 1)}}
+	b := New(fake)
 
-	w := httptest.NewRecorder()
-	New(newFakeContacts()).Handler().ServeHTTP(w, r)
+	for _, at := range []struct{ path, depth string }{{homeSetPath, "1"}, {bookPath, "0"}, {bookPath, "1"}} {
+		r := httptest.NewRequest("PROPFIND", at.path, strings.NewReader(`<A:propfind xmlns:A="DAV:"><A:prop><A:resourcetype/><A:supported-report-set/><A:sync-token/></A:prop></A:propfind>`))
+		r.Header.Set("Depth", at.depth)
+		r.Header.Set("Content-Type", "application/xml")
 
-	_, book, _ := strings.Cut(w.Body.String(), "<href>"+bookPath)
-	if strings.Count(book, "<sync-collection/>") != 1 {
-		t.Errorf("the address book does not offer it once:\n%s", w.Body)
+		w := httptest.NewRecorder()
+		b.Handler().ServeHTTP(w, r)
+
+		body := w.Body.String()
+		_, book, _ := strings.Cut(body, "<href>"+bookPath+"</href>")
+		book, _, _ = strings.Cut(book, "</response>")
+
+		if strings.Count(book, "<sync-collection/>") != 1 {
+			t.Errorf("%s at depth %s: the address book does not offer it once:\n%s", at.path, at.depth, body)
+		}
+
+		_, token, _ := strings.Cut(book, `<sync-token xmlns="DAV:">`)
+		token, _, _ = strings.Cut(token, "<")
+
+		if token == "" || strings.Count(body, "sync-token") != 2 {
+			t.Errorf("%s at depth %s: want a token for the address book, and for nothing else:\n%s", at.path, at.depth, body)
+		}
+
+		all := fake.people
+		fake.people = all[1:]
+		ask(t, b, token, "<A:getetag/>").check(t, "deleted after the token was given", nil, []string{all[0].UID})
+		fake.people = all
 	}
 }
