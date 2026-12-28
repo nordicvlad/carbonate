@@ -62,6 +62,10 @@ type SyncFunc func(w http.ResponseWriter, r *http.Request) bool
 
 // Options are what a protocol supplies on top of the shared corrections.
 type Options struct {
+	// Reports tells which paths SupportedReports is about, besides the one a
+	// request is for. A client that lists the home set asks about what is in it.
+	Reports func(path string) bool
+
 	// SupportedReports is the XML for supported-report-set. Empty means the
 	// property is not answered, and nothing is claimed that is not served.
 	SupportedReports string
@@ -145,6 +149,12 @@ func Wrap(next http.Handler, opts Options) http.Handler {
 
 		if wantReports && opts.SupportedReports != "" {
 			rec.body = *bytes.NewBuffer(injectProp(rec.body.Bytes(), r.URL.Path, opts.SupportedReports))
+
+			if opts.Reports != nil {
+				rec.body = *bytes.NewBuffer(injectCTags(rec.body.Bytes(), func(href string) (string, bool) {
+					return opts.SupportedReports, path.Clean(href) != path.Clean(r.URL.Path) && opts.Reports(href)
+				}))
+			}
 		}
 
 		if further != "" {
