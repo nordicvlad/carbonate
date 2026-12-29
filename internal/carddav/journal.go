@@ -18,10 +18,15 @@ import (
 // journal knows when each contact last changed or went away, so that a client
 // can be told what happened since it last asked.
 //
-// Proton has no such list for contacts, so it is made here: every time a client
-// asks, the contacts are compared with what they were the time before. Changes
-// are counted, and the count is what a client's sync token stands for.
+// Proton has no such list for contacts, so it is made here: every time they are
+// read for a client, they are compared with what they were the time before.
+// Changes are counted, and the count is what a client's sync token stands for.
 type journal struct {
+	// reading is held from before the contacts are fetched until they have been
+	// compared. A list that was fetched before another one, but compared after
+	// it, would undo what that one found.
+	reading sync.Mutex
+
 	mu   sync.Mutex
 	file string
 
@@ -96,21 +101,27 @@ func (j *journal) open(file string) error {
 
 // update brings the journal up to date with the contacts there are now, given
 // as the ETag of each path. renamed are paths a client saved a contact at that
-// is served at another one. The caller holds j.mu.
-func (j *journal) update(now map[string]string, renamed []string) error {
+// is served at another one. The caller holds j.reading.
+//
+// from is the count from before they were fetched. What was saved since then
+// may be missing from them, and is left as it is.
+func (j *journal) update(from int, now map[string]string, renamed []string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
 	count := j.kept.Count + 1
 	changed := false
 
 	for path, etag := range now {
-		if was, ok := j.kept.Members[path]; !ok || was.ETag != etag {
+		if was, ok := j.kept.Members[path]; !ok || was.ETag != etag && was.Changed <= from {
 			j.kept.Members[path] = member{ETag: etag, Changed: count}
 			delete(j.kept.Gone, path)
 			changed = true
 		}
 	}
 
-	for path := range j.kept.Members {
-		if _, ok := now[path]; !ok {
+	for path, was := range j.kept.Members {
+		if _, ok := now[path]; !ok && was.Changed <= from {
 			delete(j.kept.Members, path)
 			j.kept.Gone[path] = count
 			changed = true
@@ -129,6 +140,28 @@ func (j *journal) update(now map[string]string, renamed []string) error {
 		return nil
 	}
 
+	return j.raise(count)
+}
+
+// saved records a contact that a client has just saved. It may be deleted
+// elsewhere before the contacts are read again.
+func (j *journal) saved(path, etag string) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	if j.kept.Members[path].ETag == etag {
+		return nil
+	}
+
+	count := j.kept.Count + 1
+	j.kept.Members[path] = member{ETag: etag, Changed: count}
+	delete(j.kept.Gone, path)
+
+	return j.raise(count)
+}
+
+// raise sets the count and keeps the journal. The caller holds j.mu.
+func (j *journal) raise(count int) error {
 	j.kept.Count = count
 
 	if err := j.save(); err != nil {
@@ -148,12 +181,16 @@ func (j *journal) update(now map[string]string, renamed []string) error {
 // since returns what changed and what went away after a token was given, in
 // order. It reports false for a token that is not one of this journal's. An
 // empty one is a client's first, which is told of all there is and of nothing
-// that is gone. The caller holds j.mu.
+// that is gone.
 func (j *journal) since(token string) (changed, gone []string, ok bool) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
 	from := 0
 
 	if token != "" {
-		id, count, _ := strings.Cut(strings.TrimPrefix(token, tokenPrefix), ":")
+		id, rest, _ := strings.Cut(strings.TrimPrefix(token, tokenPrefix), ":")
+		count, _, _ := strings.Cut(rest, ":")
 
 		n, err := strconv.Atoi(count)
 		if err != nil || id != j.kept.ID || n < 0 || n > j.kept.Count {
@@ -183,8 +220,23 @@ func (j *journal) since(token string) (changed, gone []string, ok bool) {
 	return changed, gone, true
 }
 
-func (j *journal) token() string {
-	return tokenPrefix + j.kept.ID + ":" + strconv.Itoa(j.kept.Count)
+func (j *journal) count() int {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	return j.kept.Count
+}
+
+// token returns what a client is to give the next time.
+//
+// change is Proton's own token for the contacts. It is not needed to tell what
+// changed since, but moves when a contact does, before the journal knows. A
+// client that compares tokens, to see whether to ask at all, relies on that.
+func (j *journal) token(change string) string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+
+	return tokenPrefix + j.kept.ID + ":" + strconv.Itoa(j.kept.Count) + ":" + change
 }
 
 func (j *journal) save() error {

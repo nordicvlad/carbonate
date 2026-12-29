@@ -63,12 +63,17 @@ func (b *Backend) serveSync(w http.ResponseWriter, r *http.Request) bool {
 const xmlHeader = `<?xml version="1.0" encoding="UTF-8"?>`
 
 func (b *Backend) sync(ctx context.Context, token string, withData bool) (answer string, status int, err error) {
-	b.journal.mu.Lock()
-	defer b.journal.mu.Unlock()
+	b.journal.reading.Lock()
+	defer b.journal.reading.Unlock()
 
-	all, err := b.catchUp(ctx)
+	people, err := b.catchUp(ctx)
 	if err != nil {
 		return "", 0, err
+	}
+
+	all := make(map[string]contacts.Contact, len(people))
+	for _, c := range people {
+		all[objectPath(c.UID)] = c
 	}
 
 	changed, gone, ok := b.journal.since(token)
@@ -100,7 +105,10 @@ func (b *Backend) sync(ctx context.Context, token string, withData bool) (answer
 		fmt.Fprintf(&out, `<response><href>%s</href><status>HTTP/1.1 404 Not Found</status></response>`, html.EscapeString(p))
 	}
 
-	fmt.Fprintf(&out, `<sync-token>%s</sync-token></multistatus>`, html.EscapeString(b.journal.token()))
+	// Without Proton's token this one is still good to continue from.
+	change, _ := b.changeToken(ctx)
+
+	fmt.Fprintf(&out, `<sync-token>%s</sync-token></multistatus>`, html.EscapeString(b.journal.token(change)))
 
 	return out.String(), http.StatusMultiStatus, nil
 }
@@ -110,42 +118,44 @@ func (b *Backend) sync(ctx context.Context, token string, withData bool) (answer
 // Contacts on macOS does not begin with an empty report, as others do. It lists
 // the address book, and asks for a report the next time only if it was given a
 // token to begin from.
+//
+// It also asks for the token where it only wants to know which address books
+// there are, and does not wait long. So the contacts are not fetched for it. The
+// token may then stand for an earlier count, and the client is told of some
+// changes it has already seen.
 func (b *Backend) syncToken(ctx context.Context, p string) (string, error) {
 	if path.Clean(p) != path.Clean(bookPath) {
 		return "", nil
 	}
 
-	b.journal.mu.Lock()
-	defer b.journal.mu.Unlock()
-
-	if _, err := b.catchUp(ctx); err != nil {
+	change, err := b.changeToken(ctx)
+	if err != nil {
 		return "", err
 	}
 
-	return b.journal.token(), nil
+	return b.journal.token(change), nil
 }
 
-// catchUp brings the journal up to date and returns the contacts by path. The
-// caller holds b.journal.mu from before the contacts are fetched: a list that
-// was fetched before another one, but compared after it, would undo what that
-// one found.
-func (b *Backend) catchUp(ctx context.Context) (map[string]contacts.Contact, error) {
+// catchUp returns the contacts, and brings the journal up to date with them. The
+// caller holds b.journal.reading.
+func (b *Backend) catchUp(ctx context.Context) ([]contacts.Contact, error) {
+	from := b.journal.count()
+
 	all, err := b.list(ctx)
 	if err != nil {
 		return nil, err
 	}
 
-	byPath, etags := make(map[string]contacts.Contact, len(all)), make(map[string]string, len(all))
+	etags := make(map[string]string, len(all))
 	for _, c := range all {
-		p := objectPath(c.UID)
-		byPath[p], etags[p] = c, etag(c)
+		etags[objectPath(c.UID)] = etag(c)
 	}
 
-	if err := b.journal.update(etags, b.renamed()); err != nil {
+	if err := b.journal.update(from, etags, b.renamed()); err != nil {
 		b.report(err)
 	}
 
-	return byPath, nil
+	return all, nil
 }
 
 // renamed returns the paths clients saved contacts at that are served at

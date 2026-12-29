@@ -134,7 +134,7 @@ func TestSyncRefusesATokenItDoesNotKnow(t *testing.T) {
 	b := New(newFakeContacts())
 	token := ask(t, b, "", "<A:getetag/>").Token
 
-	for _, unknown := range []string{ask(t, New(newFakeContacts()), "", "<A:getetag/>").Token, token + "9", "http://example.com/7", "nonsense"} {
+	for _, unknown := range []string{ask(t, New(newFakeContacts()), "", "<A:getetag/>").Token, strings.Replace(token, ":1:", ":2:", 1), "http://example.com/7", "nonsense"} {
 		if got := ask(t, b, unknown, "<A:getetag/>"); got.Status != http.StatusForbidden || !strings.Contains(got.Body, "<valid-sync-token/>") {
 			t.Errorf("token %q: %d %s", unknown, got.Status, got.Body)
 		}
@@ -189,20 +189,13 @@ func TestSyncGivesTheContactsWhenAsked(t *testing.T) {
 }
 
 // Contacts on macOS asks for a report only if the address book says that it can,
-// where the home set is listed, and has a token to begin from.
+// where the home set is listed, and has a token to begin from. It does not wait
+// for all contacts to be fetched there.
 func TestTheAddressBookSaysItCanSync(t *testing.T) {
-	fake := &fakeContacts{people: []contacts.Contact{person("a", 1), person("b", 1)}}
-	b := New(fake)
-
 	for _, at := range []struct{ path, depth string }{{homeSetPath, "1"}, {bookPath, "0"}, {bookPath, "1"}} {
-		r := httptest.NewRequest("PROPFIND", at.path, strings.NewReader(`<A:propfind xmlns:A="DAV:"><A:prop><A:resourcetype/><A:supported-report-set/><A:sync-token/></A:prop></A:propfind>`))
-		r.Header.Set("Depth", at.depth)
-		r.Header.Set("Content-Type", "application/xml")
+		fake := newFakeContacts()
+		body := properties(t, New(fake), at.path, at.depth)
 
-		w := httptest.NewRecorder()
-		b.Handler().ServeHTTP(w, r)
-
-		body := w.Body.String()
 		_, book, _ := strings.Cut(body, "<href>"+bookPath+"</href>")
 		book, _, _ = strings.Cut(book, "</response>")
 
@@ -210,16 +203,99 @@ func TestTheAddressBookSaysItCanSync(t *testing.T) {
 			t.Errorf("%s at depth %s: the address book does not offer it once:\n%s", at.path, at.depth, body)
 		}
 
-		_, token, _ := strings.Cut(book, `<sync-token xmlns="DAV:">`)
-		token, _, _ = strings.Cut(token, "<")
-
-		if token == "" || strings.Count(body, "sync-token") != 2 {
+		if tokenIn(body) == "" || strings.Count(book, "<sync-token") != 1 || strings.Count(body, "<sync-token") != 1 {
 			t.Errorf("%s at depth %s: want a token for the address book, and for nothing else:\n%s", at.path, at.depth, body)
 		}
 
-		all := fake.people
-		fake.people = all[1:]
-		ask(t, b, token, "<A:getetag/>").check(t, "deleted after the token was given", nil, []string{all[0].UID})
-		fake.people = all
+		if listing := at.path == bookPath && at.depth == "1"; !listing && fake.listCalls != 0 {
+			t.Errorf("%s at depth %s: the contacts were fetched", at.path, at.depth)
+		}
 	}
+}
+
+func TestSyncTellsThatAContactIsGoneThatWasOnlyListed(t *testing.T) {
+	fake := &fakeContacts{people: []contacts.Contact{person("a", 1), person("b", 1)}}
+	b := New(fake)
+	token := tokenIn(properties(t, b, homeSetPath, "1"))
+
+	properties(t, b, bookPath, "1")
+
+	fake.people = fake.people[1:]
+	if got := ask(t, b, token, "<A:getetag/>"); !slices.Equal(got.Gone, []string{objectPath("a")}) {
+		t.Errorf("gone %v, want a", got.Gone)
+	}
+}
+
+func TestSyncTellsThatAContactIsGoneThatWasOnlySaved(t *testing.T) {
+	fake := newFakeContacts()
+	b := New(fake)
+	token := ask(t, b, "", "<A:getetag/>").Token
+
+	if _, err := b.PutAddressObject(t.Context(), objectPath("new"), person("new", 1).Card, nil); err != nil {
+		t.Fatalf("PutAddressObject: %v", err)
+	}
+
+	fake.people = fake.people[:1]
+	ask(t, b, token, "<A:getetag/>").check(t, "saved, and deleted elsewhere", nil, []string{"new"})
+}
+
+// The token is how some clients see whether to ask at all.
+func TestTheTokenMovesWithTheContacts(t *testing.T) {
+	fake := newFakeContacts()
+	b := New(fake)
+
+	reported := ask(t, b, "", "<A:getetag/>").Token
+	if got := tokenIn(properties(t, b, bookPath, "0")); got != reported {
+		t.Errorf("nothing happened, and the token went from %s to %s", reported, got)
+	}
+
+	fake.people = nil
+	if got := tokenIn(properties(t, b, bookPath, "0")); got == reported {
+		t.Error("a contact is gone, and the token is the same")
+	}
+}
+
+// Fetching all contacts takes long enough for one to be saved in between.
+func TestAContactSavedDuringAReadIsNotGone(t *testing.T) {
+	j := newJournal()
+	token, from := j.token(""), j.count()
+
+	if err := j.saved("new", "1"); err != nil {
+		t.Fatalf("saved: %v", err)
+	}
+
+	for _, step := range []struct {
+		when string
+		from int
+		gone []string
+	}{{"read before it was saved", from, nil}, {"read after", j.count(), []string{"new"}}} {
+		if err := j.update(step.from, nil, nil); err != nil {
+			t.Fatalf("update: %v", err)
+		}
+
+		if _, gone, _ := j.since(token); !slices.Equal(gone, step.gone) {
+			t.Errorf("%s: gone %v, want %v", step.when, gone, step.gone)
+		}
+	}
+}
+
+// properties asks for what Contacts on macOS wants to know before a sync.
+func properties(t *testing.T, b *Backend, path, depth string) string {
+	t.Helper()
+
+	r := httptest.NewRequest("PROPFIND", path, strings.NewReader(`<A:propfind xmlns:A="DAV:"><A:prop><A:getetag/><A:resourcetype/><A:supported-report-set/><A:sync-token/></A:prop></A:propfind>`))
+	r.Header.Set("Depth", depth)
+	r.Header.Set("Content-Type", "application/xml")
+
+	w := httptest.NewRecorder()
+	b.Handler().ServeHTTP(w, r)
+
+	return w.Body.String()
+}
+
+func tokenIn(body string) string {
+	_, token, _ := strings.Cut(body, `<sync-token xmlns="DAV:">`)
+	token, _, _ = strings.Cut(token, "<")
+
+	return token
 }
