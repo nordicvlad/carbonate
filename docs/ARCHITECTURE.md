@@ -404,6 +404,11 @@ anywhere Proton publishes.
   listing carries the metadata but no cards, and go-proton-api's other call
   fetches one contact at a time. Reading an address book is two requests, not
   one per contact.
+
+  Proton takes seconds for each page of the export, though, so an address book
+  of a few hundred contacts takes half a minute or more. Once it has been read,
+  only the contacts whose modify time moved are fetched, one by one, unless they
+  are so many that the export takes fewer requests.
 - **`GetAllCalendarEvents` cannot be used.** It pages at go-proton-api's
   library-wide `maxPageSize` of 150, which the calendar endpoint rejects with
   "Invalid page size parameter" (code 2021). `internal/calendar` pages by hand
